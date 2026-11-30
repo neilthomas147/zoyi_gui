@@ -1,5 +1,11 @@
 # Android changelog
 
+## 0.6.0
+
+- Added an opt-in Adjust gesture mode with axis-locked pinch range changes and one-finger positioning.
+- Added long-press measurement options, optional double-tap Auto Setup, and configurable range haptics.
+- Kept local zoom and pan as the default Inspect gestures.
+
 ## 0.5.0
 
 - Added left, centre and right trigger-position controls, with position readback and firmware bounds.

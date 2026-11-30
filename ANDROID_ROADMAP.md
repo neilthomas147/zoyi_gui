@@ -31,11 +31,11 @@ Target: ZOYI ZT703S with OpenOSC. The Android project lives in `android/`. Keep 
 | Feature | Status | Notes |
 |---|---|---|
 | Native buttons and setting feedback | Requires hardware testing | Native buttons, dialogs and command feedback. |
-| Horizontal and vertical pinch change instrument settings | Planned | Existing pinch zooms the captured view only. Preserve that inspection gesture as a separate mode. |
-| Waveform drag changes instrument position | Planned | Existing horizontal drag pans the capture viewport. |
+| Horizontal and vertical pinch change instrument settings | Requires hardware testing | Adjust mode locks the dominant axis and sends one bounded range change on release. Inspect mode remains the default. |
+| Waveform drag changes instrument position | Requires hardware testing | Adjust mode moves horizontal trigger position or selected-channel vertical offset. Inspect mode pans the capture viewport. |
 | Direct trigger and cursor drag | Requires hardware testing | Release the trigger marker to queue a meter command. |
-| Long press for measurements; optional double-tap Auto Setup | Planned | Double-tap currently resets the viewport. |
-| Detent haptics and user toggle | Planned | |
+| Long press for measurements and optional double-tap Auto Setup | Requires hardware testing | Double-tap resets the viewport by default. Auto Setup requires opt-in. |
+| Detent haptics and user toggle | Requires hardware testing | Time picker detents and confirmed range changes can give haptic feedback. |
 | Compact panel, bottom sheet, rapid instrument switching | Planned | |
 | Expanded persistent controls, configurable panels, external display | Planned | |
 | Portrait, landscape, Fold and tablet continuity | Partially implemented | Current Activity handles size/orientation changes and retains its worker through these callbacks. Instrument state still belongs to the Activity and recreation has no retained session. |

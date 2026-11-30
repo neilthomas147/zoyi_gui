@@ -11,6 +11,12 @@ This prototype displays live oscilloscope waveforms from a ZT703S or ZT706S runn
 - **Display** offers waveform persistence, one saved reference with an overlay toggle, and fullscreen.
 - **Save** writes a CSV of the received samples or a PNG of the current plot using Android's document picker.
 
+## Touch gestures
+
+Open **Display → Touch gestures** to switch between Inspect and Adjust. Inspect is the default and keeps the meter settings intact. In Adjust, horizontal pinch changes timebase, vertical pinch changes the selected channel's V/div, and a one-finger drag changes horizontal or vertical position. The gesture locks to one axis and sends the setting on release. Use **Measure** or long-press the plot to choose the active channel. Trigger and cursor handles retain their direct drag behaviour.
+
+Double-tap resets the viewport by default. Auto Setup on double-tap and range haptics are configurable in the same popup.
+
 ## Build and run
 
 1. Open this `android` folder as a project in Android Studio. Use JDK 17 for Gradle and install Android SDK Platform 35 when prompted. The included wrapper uses Gradle 8.9.
