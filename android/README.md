@@ -17,6 +17,14 @@ Open **Display → Touch gestures** to switch between Inspect and Adjust. Inspec
 
 Double-tap resets the viewport by default. Auto Setup on double-tap and range haptics are configurable in the same popup.
 
+## Testing
+
+- **Phone** — Samsung Galaxy Z Fold8 Ultra, tested folded on the cover display and unfolded on the inner display. The tester used both portrait and landscape orientations.
+- **Instrument** — ZOYI ZT703S running OpenOSC, connected directly to the phone over USB-C. Live waveform display was confirmed on this setup. The tester reported that the 0.5.0 scope build worked.
+- **0.6.0** — The debug build and all five JVM tests passed. The new Adjust gestures, Auto Setup gesture and range haptics still need an explicit hardware check.
+
+Run `./gradlew testDebugUnitTest` from this folder (or `.\gradlew.bat testDebugUnitTest` on Windows).
+
 ## Build and run
 
 1. Open this `android` folder as a project in Android Studio. Use JDK 17 for Gradle and install Android SDK Platform 35 when prompted. The included wrapper uses Gradle 8.9.

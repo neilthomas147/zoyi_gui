@@ -38,7 +38,7 @@ Target: ZOYI ZT703S with OpenOSC. The Android project lives in `android/`. Keep 
 | Detent haptics and user toggle | Requires hardware testing | Time picker detents and confirmed range changes can give haptic feedback. |
 | Compact panel, bottom sheet, rapid instrument switching | Planned | |
 | Expanded persistent controls, configurable panels, external display | Planned | |
-| Portrait, landscape, Fold and tablet continuity | Partially implemented | Current Activity handles size/orientation changes and retains its worker through these callbacks. Instrument state still belongs to the Activity and recreation has no retained session. |
+| Portrait, landscape, Fold and tablet continuity | Partially implemented | The tester used a Galaxy Z Fold8 Ultra folded and unfolded, in portrait and landscape. The Activity handles size and orientation changes. Session retention through Activity recreation and verification on other form factors remain. |
 
 ## 3. USB and diagnostics
 
