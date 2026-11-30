@@ -5,16 +5,171 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
+import kotlin.math.ceil
+import kotlin.math.floor
 import java.util.Locale
-import kotlin.math.abs
+
+internal enum class CursorMode { OFF, TIME, VOLTAGE }
+
+internal data class TriggerMarker(val channel: Int, val volts: Double)
 
 internal class ScopeView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tracePath = Path()
-    private var traces = emptyList<Trace>()
+    var traces = emptyList<Trace>()
+        private set
+    var selectedChannel = 1
+        set(value) { field = value; invalidate() }
+    var cursorMode = CursorMode.OFF
+        set(value) { field = value; invalidate() }
+    var trigger: TriggerMarker? = null
+        set(value) { field = value; invalidate() }
+    var onTriggerChanged: ((Double) -> Unit)? = null
+
+    private val cursors = doubleArrayOf(0.3, 0.7)
+    private var activeCursor = -1
+    private var draggedTrigger: TriggerMarker? = null
+    private val density get() = resources.displayMetrics.density
+    private val plotTop get() = 24 * density
+    private val plotBottom get() = height - 67 * density
+    private val overviewTop get() = height - 56 * density
+    private val overviewBottom get() = height - 29 * density
+
+    private val viewport = WaveViewport()
+    private val inset get() = 10 * resources.displayMetrics.density
+    private var multipleFingers = false
+    private var previousFocus = 0.0
+
+    private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            previousFocus = relativeX(detector.focusX)
+            return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            val focus = relativeX(detector.focusX)
+            viewport.scale(detector.scaleFactor.toDouble(), previousFocus, focus)
+            previousFocus = focus
+            invalidate()
+            return true
+        }
+    }).apply { isQuickScaleEnabled = false }
+
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(event: MotionEvent): Boolean = true
+
+        override fun onScroll(
+            first: MotionEvent?,
+            current: MotionEvent,
+            distanceX: Float,
+            distanceY: Float,
+        ): Boolean {
+            val plotWidth = width - 2 * inset
+            if (!multipleFingers && plotWidth > 0) {
+                viewport.pan((distanceX / plotWidth).toDouble())
+                invalidate()
+            }
+            return true
+        }
+
+        override fun onDoubleTap(event: MotionEvent): Boolean {
+            viewport.reset()
+            invalidate()
+            return true
+        }
+
+        override fun onSingleTapConfirmed(event: MotionEvent): Boolean = performClick()
+    })
+
+    private fun relativeX(x: Float): Double =
+        ((x - inset) / (width - 2 * inset).coerceAtLeast(1f)).coerceIn(0f, 1f).toDouble()
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (traces.isEmpty()) return false
+            multipleFingers = false
+        }
+        if (event.pointerCount > 1) {
+            multipleFingers = true
+            activeCursor = -1
+            draggedTrigger = null
+        }
+        if (!multipleFingers && handleMarkerTouch(event)) return true
+        pinch.onTouchEvent(event)
+        gestures.onTouchEvent(event)
+        return true
+    }
+
+    private fun handleMarkerTouch(event: MotionEvent): Boolean {
+        if (plotBottom <= plotTop) return false
+        val fractionY = ((event.y - plotTop) / (plotBottom - plotTop)).coerceIn(0f, 1f)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (event.y in overviewTop..overviewBottom) {
+                viewport.pan((relativeX(event.x) - viewport.start - viewport.span / 2) / viewport.span)
+                invalidate()
+                return true
+            }
+            val marker = trigger
+            val trace = traces.firstOrNull { it.channel == marker?.channel }
+            if (marker != null && trace != null && onTriggerChanged != null &&
+                event.x >= width - 55 * density &&
+                kotlin.math.abs(event.y - voltageY(trace, marker.volts).coerceIn(plotTop, plotBottom)) < 24 * density) {
+                draggedTrigger = marker
+                return true
+            }
+            if (cursorMode != CursorMode.OFF && event.y in plotTop..plotBottom) {
+                val fraction = if (cursorMode == CursorMode.TIME) relativeX(event.x) else fractionY.toDouble()
+                val index = cursors.indices.minBy { kotlin.math.abs(cursors[it] - fraction) }
+                if (kotlin.math.abs(cursors[index] - fraction) < 0.10) {
+                    activeCursor = index
+                    return true
+                }
+            }
+        }
+
+        val moving = draggedTrigger
+        if (moving != null) {
+            val trace = traces.firstOrNull { it.channel == moving.channel }
+            if (trace != null && event.actionMasked == MotionEvent.ACTION_MOVE) {
+                val level = (0.5 - fractionY) * 8 * trace.voltsPerDivision - trace.offsetVolts
+                draggedTrigger = moving.copy(volts = level)
+                invalidate()
+            }
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                draggedTrigger = null
+                if (event.actionMasked == MotionEvent.ACTION_UP && moving != trigger) onTriggerChanged?.invoke(moving.volts)
+                invalidate()
+            }
+            return true
+        }
+
+        if (activeCursor >= 0) {
+            if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                cursors[activeCursor] = if (cursorMode == CursorMode.TIME) relativeX(event.x) else fractionY.toDouble()
+                invalidate()
+            }
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) activeCursor = -1
+            return true
+        }
+        return false
+    }
+
+    private fun voltageY(trace: Trace, volts: Double): Float {
+        val fraction = 0.5 - (volts + trace.offsetVolts) / (trace.voltsPerDivision * 8)
+        return plotTop + fraction.toFloat() * (plotBottom - plotTop)
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
 
     fun show(frame: List<Trace>) {
+        if (frame.isEmpty()) viewport.reset()
         traces = frame
         invalidate()
     }
@@ -23,12 +178,11 @@ internal class ScopeView(context: Context) : View(context) {
         super.onDraw(canvas)
         canvas.drawColor(Color.rgb(15, 22, 29))
         val density = resources.displayMetrics.density
-        val left = 10 * density
-        val top = 24 * density
+        val left = inset
+        val top = plotTop
         val right = width - left
-        val bottom = height - 30 * density
+        val bottom = plotBottom
         if (right <= left || bottom <= top) return
-        val middle = (top + bottom) / 2f
 
         paint.color = Color.rgb(55, 67, 78)
         paint.strokeWidth = density
@@ -45,33 +199,120 @@ internal class ScopeView(context: Context) : View(context) {
         val first = traces.minOf { it.startSeconds }
         val last = traces.maxOf { it.startSeconds + it.stepSeconds * (it.low.size - 1) }
         val span = (last - first).coerceAtLeast(traces.minOf { it.stepSeconds })
-        var peak = 0.001f
-        for (trace in traces) {
-            for (sample in trace.low) peak = maxOf(peak, abs(sample))
-            trace.high?.forEach { peak = maxOf(peak, abs(it)) }
-        }
-        val scale = (bottom - top) * 0.46f / peak
+        val visibleStart = first + span * viewport.start
+        val visibleSpan = span * viewport.span
+        val visibleEnd = visibleStart + visibleSpan
         paint.textSize = 12 * density
 
         for (trace in traces) {
             paint.color = if (trace.channel == 1) Color.rgb(255, 211, 82) else Color.rgb(85, 214, 255)
-            canvas.drawText("CH${trace.channel}", left + (trace.channel - 1) * 42 * density, 17 * density, paint)
+            val label = String.format(Locale.ROOT, "CH%d  %.3g V/div", trace.channel, trace.voltsPerDivision)
+            canvas.drawText(label, left + (trace.channel - 1) * (right - left) / 2, 17 * density, paint)
+            fun y(volts: Float): Float = voltageY(trace, volts.toDouble())
+            canvas.save()
+            canvas.clipRect(left, top, right, bottom)
             tracePath.reset()
-            for (index in trace.low.indices) {
-                val x = left + ((trace.startSeconds + trace.stepSeconds * index - first) / span).toFloat() * (right - left)
-                val y = middle - trace.low[index] * scale
-                if (index == 0) tracePath.moveTo(x, y) else tracePath.lineTo(x, y)
+            val firstIndex = floor((visibleStart - trace.startSeconds) / trace.stepSeconds).toInt().coerceAtLeast(0)
+            val lastIndex = ceil((visibleEnd - trace.startSeconds) / trace.stepSeconds).toInt().coerceAtMost(trace.low.lastIndex)
+            for (index in firstIndex..lastIndex) {
+                val seconds = trace.startSeconds + trace.stepSeconds * index
+                val x = left + ((seconds - visibleStart) / visibleSpan).toFloat() * (right - left)
+                val y = y(trace.low[index])
+                if (index == firstIndex) tracePath.moveTo(x, y) else tracePath.lineTo(x, y)
                 val high = trace.high
-                if (high != null) canvas.drawLine(x, y, x, middle - high[index] * scale, paint)
+                if (high != null) canvas.drawLine(x, y, x, y(high[index]), paint)
                 if (trace.low.size == 1) canvas.drawCircle(x, y, 2 * density, paint)
             }
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 1.5f * density
             canvas.drawPath(tracePath, paint)
             paint.style = Paint.Style.FILL
+            canvas.restore()
         }
+        drawMarkers(canvas, visibleSpan)
+        drawOverview(canvas, first, span)
         paint.color = Color.LTGRAY
-        val caption = String.format(Locale.ROOT, "View %.4g s  •  ±%.4g V", span, (bottom - top) / (2 * scale))
+        val caption = if (viewport.span == 1.0) {
+            String.format(Locale.ROOT, "Capture %.4g s", span)
+        } else {
+            String.format(Locale.ROOT, "View %.4g s (%.2gx)", visibleSpan, 1 / viewport.span)
+        }
         canvas.drawText(caption, left, height - 9 * density, paint)
+    }
+
+    private fun drawMarkers(canvas: Canvas, visibleSpan: Double) {
+        val right = width - inset
+        val marker = draggedTrigger ?: trigger
+        val source = traces.firstOrNull { it.channel == marker?.channel }
+        paint.strokeWidth = density
+        if (marker != null && source != null) {
+            paint.color = Color.rgb(116, 237, 163)
+            val y = voltageY(source, marker.volts).coerceIn(plotTop, plotBottom)
+            canvas.drawLine(inset, y, right, y, paint)
+            canvas.drawText(String.format(Locale.ROOT, "T CH%d %.3g V", marker.channel, marker.volts),
+                right - 97 * density, (y - 4 * density).coerceAtLeast(plotTop + 13 * density), paint)
+            canvas.drawCircle(right - 5 * density, y, 5 * density, paint)
+        }
+        val channel = traces.firstOrNull { it.channel == selectedChannel } ?: traces.first()
+        paint.color = Color.WHITE
+        val delta = kotlin.math.abs(cursors[1] - cursors[0])
+        val caption = when (cursorMode) {
+            CursorMode.OFF -> return
+            CursorMode.TIME -> {
+                for ((index, fraction) in cursors.withIndex()) {
+                    val x = inset + fraction.toFloat() * (right - inset)
+                    canvas.drawLine(x, plotTop, x, plotBottom, paint)
+                    canvas.drawText((index + 1).toString(), (x + 3 * density).coerceAtMost(right - 11 * density), plotTop + 14 * density, paint)
+                }
+                String.format(Locale.ROOT, "Δt %.4g s", delta * visibleSpan)
+            }
+            CursorMode.VOLTAGE -> {
+                for ((index, fraction) in cursors.withIndex()) {
+                    val y = plotTop + fraction.toFloat() * (plotBottom - plotTop)
+                    canvas.drawLine(inset, y, right, y, paint)
+                    canvas.drawText((index + 1).toString(), inset + 4 * density,
+                        (y - 3 * density).coerceAtLeast(plotTop + 13 * density), paint)
+                }
+                String.format(Locale.ROOT, "CH%d ΔV %.4g V", channel.channel, delta * 8 * channel.voltsPerDivision)
+            }
+        }
+        canvas.drawText(caption, inset + 5 * density, plotBottom - 5 * density, paint)
+    }
+
+    private fun drawOverview(canvas: Canvas, first: Double, span: Double) {
+        val right = width - inset
+        paint.color = Color.rgb(31, 45, 57)
+        canvas.drawRect(inset, overviewTop, right, overviewBottom, paint)
+        canvas.save()
+        canvas.clipRect(inset, overviewTop, right, overviewBottom)
+        for (trace in traces) {
+            paint.color = if (trace.channel == 1) Color.rgb(255, 211, 82) else Color.rgb(85, 214, 255)
+            tracePath.reset()
+            for (index in trace.low.indices) {
+                val fraction = (trace.startSeconds + index * trace.stepSeconds - first) / span
+                val x = inset + fraction.toFloat() * (right - inset)
+                val yFraction = 0.5 - (trace.low[index] + trace.offsetVolts) / (trace.voltsPerDivision * 8)
+                val y = overviewTop + yFraction.toFloat() * (overviewBottom - overviewTop)
+                if (index == 0) tracePath.moveTo(x, y) else tracePath.lineTo(x, y)
+                val high = trace.high
+                if (high != null) {
+                    val upper = 0.5 - (high[index] + trace.offsetVolts) / (trace.voltsPerDivision * 8)
+                    canvas.drawLine(x, y, x, overviewTop + upper.toFloat() * (overviewBottom - overviewTop), paint)
+                }
+            }
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = density
+            canvas.drawPath(tracePath, paint)
+            paint.style = Paint.Style.FILL
+        }
+        canvas.restore()
+        val windowStart = inset + viewport.start.toFloat() * (right - inset)
+        val windowEnd = windowStart + viewport.span.toFloat() * (right - inset)
+        paint.color = Color.argb(52, 210, 230, 255)
+        canvas.drawRect(windowStart, overviewTop, windowEnd, overviewBottom, paint)
+        paint.color = Color.LTGRAY
+        paint.style = Paint.Style.STROKE
+        canvas.drawRect(windowStart, overviewTop, windowEnd, overviewBottom, paint)
+        paint.style = Paint.Style.FILL
     }
 }
