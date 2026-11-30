@@ -17,13 +17,13 @@ Target: ZOYI ZT703S with OpenOSC. The Android project lives in `android/`. Keep 
 | Live dual-channel plot and channel colours | Implemented | USB waveform streaming was confirmed on the Fold. Both-channel rendering and scaling still need a side-by-side check. |
 | Independent channel enable, V/div, vertical position, probe ratio, AC/DC coupling | Requires hardware testing | SCPI setters use the existing serialized link. Firmware can refuse to disable the last channel. |
 | Bounded timebase picker | Requires hardware testing | Values match the firmware table. Repeated changes and slow timebases need a field check. |
-| Horizontal positioning | Planned | Firmware supports `TIM:OFFS` and `TRIG:POS`. Local zoom/pan already works separately. |
+| Horizontal positioning | Requires hardware testing | `TRIG:POS` steps left or right by 10 points or centres at 50%, with readback. Local zoom and pan remain available. |
 | Run, Stop, Single, Force, Auto Setup | Requires hardware testing | Commands match the desktop app. |
 | Trigger source, level, slope and mode | Partially implemented | Edge controls and acquisition status exist. Firmware-gated pulse, runt, rise/fall and other trigger types need separate editors and tests. |
-| Frequency, period, amplitude, Vpp and RMS | Partially implemented | Frequency, Vpp and RMS are capture estimates. Period, amplitude and firmware-computed measurements remain. |
+| Frequency, period, amplitude, Vpp and RMS | Partially implemented | All five are estimated from received samples. Firmware-computed measurements and comparisons against the meter remain. |
 | Time and voltage cursors | Requires hardware testing | Touch drag and delta readouts are present. |
 | Overview, zoom, CSV and PNG | Partially implemented | Overview and CSV use the received samples. Complete record transfer, Android save picker and PNG export need verification. |
-| Waveform persistence, reference storage and overlay, fullscreen | Planned | Bound the history and keep reference storage separate from live capture. |
+| Waveform persistence, reference storage and overlay, fullscreen | Requires hardware testing | Five-frame persistence, one app-private reference slot and a plot-only fullscreen mode. Validate overlay alignment and system bars on the Fold. |
 | Rendering, USB and power performance | Partially implemented | Bounded point requests, clipped drawing, serial worker and recent-capture rendering. Profile refresh rate, allocations and USB traffic on physical devices. |
 
 ## 2. Touch and adaptive layout
