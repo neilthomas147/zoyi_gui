@@ -15,6 +15,13 @@ import java.io.OutputStream
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.AtomicFile
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
@@ -31,6 +38,11 @@ import java.util.concurrent.ArrayBlockingQueue
 class MainActivity : Activity() {
     private val permissionAction = "org.zoyigui.android.USB_PERMISSION"
     private val worker = Executors.newSingleThreadExecutor()
+    private val referenceWorker = Executors.newSingleThreadExecutor()
+    private lateinit var referenceFile: AtomicFile
+    private lateinit var fullscreenControls: List<View>
+    private lateinit var exitFullscreen: Button
+    private var fullscreen = false
     private lateinit var usb: UsbManager
     private lateinit var status: TextView
     private lateinit var button: Button
@@ -92,7 +104,14 @@ class MainActivity : Activity() {
             "Measure" to { measurementMenu() },
             "Cursors" to { cursorMenu() },
             "Save" to { exportMenu() },
+            "Display" to { displayMenu() },
         )
+        exitFullscreen = Button(this).apply {
+            text = "Exit fullscreen"
+            visibility = View.GONE
+            setOnClickListener { setFullscreen(false) }
+        }
+        fullscreenControls = listOf(status, button, acquisition, settings, analysis, controlStatus, measurementStatus)
         val padding = (16 * resources.displayMetrics.density).toInt()
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -105,7 +124,19 @@ class MainActivity : Activity() {
             addView(controlStatus, MATCH_PARENT, WRAP_CONTENT)
             addView(plot, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             addView(measurementStatus, MATCH_PARENT, WRAP_CONTENT)
+            addView(exitFullscreen, MATCH_PARENT, WRAP_CONTENT)
         })
+        referenceFile = AtomicFile(File(filesDir, "scope-reference.zrf"))
+        referenceWorker.execute {
+            try {
+                val saved = referenceFile.openRead().buffered().use { readReference(DataInputStream(it)) }
+                runOnUiThread { if (!isDestroyed) plot.reference = saved }
+            } catch (_: java.io.FileNotFoundException) {
+                // A clean installation has no stored reference.
+            } catch (_: IOException) {
+                runOnUiThread { if (!isDestroyed) controlStatus.text = "Saved scope reference could not be read" }
+            }
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(receiver, IntentFilter(permissionAction), RECEIVER_NOT_EXPORTED)
         } else {
@@ -248,6 +279,86 @@ class MainActivity : Activity() {
                 plot.cursorMode = CursorMode.entries[choice]
                 dialog.dismiss()
             }.show()
+    }
+
+    private fun displayMenu() {
+        val options = arrayOf(
+            if (plot.persistenceEnabled) "Persistence off" else "Persistence on (last 5 traces)",
+            "Store current capture as reference",
+            if (plot.referenceVisible) "Hide reference overlay" else "Show reference overlay",
+            "Fullscreen waveform",
+        )
+        AlertDialog.Builder(this).setTitle("Waveform display")
+            .setItems(options) { _, choice ->
+                when (choice) {
+                    0 -> plot.persistenceEnabled = !plot.persistenceEnabled
+                    1 -> storeReference()
+                    2 -> {
+                        if (plot.reference.isEmpty()) controlStatus.text = "No reference capture stored"
+                        else plot.referenceVisible = !plot.referenceVisible
+                    }
+                    3 -> setFullscreen(true)
+                }
+            }.show()
+    }
+
+    private fun storeReference() {
+        val frame = plot.traces
+        if (frame.isEmpty()) {
+            controlStatus.text = "Capture a waveform before storing a reference"
+            return
+        }
+        referenceWorker.execute {
+            val message = try {
+                val file = referenceFile.startWrite()
+                try {
+                    val output = DataOutputStream(file.buffered())
+                    writeReference(output, frame)
+                    output.flush()
+                    referenceFile.finishWrite(file)
+                } catch (failure: Exception) {
+                    referenceFile.failWrite(file)
+                    throw failure
+                }
+                "Reference stored"
+            } catch (_: IOException) {
+                "Could not store reference"
+            } catch (_: IllegalArgumentException) {
+                "Capture is too large to store as a reference"
+            }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    if (message == "Reference stored") {
+                        plot.reference = frame
+                        plot.referenceVisible = true
+                    }
+                    controlStatus.text = message
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setFullscreen(enabled: Boolean) {
+        fullscreen = enabled
+        fullscreenControls.forEach { it.visibility = if (enabled) View.GONE else View.VISIBLE }
+        exitFullscreen.visibility = if (enabled) View.VISIBLE else View.GONE
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.apply {
+                systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (enabled) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars())
+            }
+        } else {
+            window.decorView.systemUiVisibility = if (enabled) {
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            } else 0
+        }
+    }
+
+    @Deprecated("Handles the system back action in waveform fullscreen")
+    override fun onBackPressed() {
+        if (fullscreen) setFullscreen(false) else super.onBackPressed()
     }
 
     private fun exportMenu() {
@@ -541,6 +652,7 @@ class MainActivity : Activity() {
         generation++
         unregisterReceiver(receiver)
         worker.shutdownNow()
+        referenceWorker.shutdown()
         super.onDestroy()
     }
 }

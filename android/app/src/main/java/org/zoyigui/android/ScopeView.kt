@@ -22,6 +22,14 @@ internal class ScopeView(context: Context) : View(context) {
     private val tracePath = Path()
     var traces = emptyList<Trace>()
         private set
+    var reference = emptyList<Trace>()
+        set(value) { field = value; invalidate() }
+    var referenceVisible = true
+        set(value) { field = value; invalidate() }
+    var persistenceEnabled = false
+        set(value) { field = value; history.clear(); invalidate() }
+    private val history = ArrayDeque<List<Trace>>()
+
     var selectedChannel = 1
         set(value) { field = value; invalidate() }
     var cursorMode = CursorMode.OFF
@@ -170,6 +178,15 @@ internal class ScopeView(context: Context) : View(context) {
 
     fun show(frame: List<Trace>) {
         if (frame.isEmpty()) viewport.reset()
+        val sameScale = traces.size == frame.size && traces.zip(frame).all { (old, new) ->
+            old.channel == new.channel && old.stepSeconds == new.stepSeconds &&
+                old.voltsPerDivision == new.voltsPerDivision && old.offsetVolts == new.offsetVolts
+        }
+        if (frame.isEmpty() || !sameScale) history.clear()
+        if (persistenceEnabled && sameScale && traces.isNotEmpty() && traces.sumOf { it.low.size } <= 4096) {
+            if (history.size == 5) history.removeFirst()
+            history.addLast(traces)
+        }
         traces = frame
         invalidate()
     }
@@ -204,30 +221,31 @@ internal class ScopeView(context: Context) : View(context) {
         val visibleEnd = visibleStart + visibleSpan
         paint.textSize = 12 * density
 
+        canvas.save()
+        canvas.clipRect(left, top, right, bottom)
+        for ((index, previous) in history.withIndex()) {
+            for (trace in previous) {
+                val color = if (trace.channel == 1) Color.rgb(255, 211, 82) else Color.rgb(85, 214, 255)
+                drawTrace(canvas, trace, trace, visibleStart, visibleEnd, color, 28 + index * 14)
+            }
+        }
+        if (referenceVisible) {
+            for (trace in reference) {
+                val scale = traces.firstOrNull { it.channel == trace.channel } ?: trace
+                val color = if (trace.channel == 1) Color.rgb(255, 165, 208) else Color.rgb(178, 154, 255)
+                drawTrace(canvas, trace, scale, visibleStart, visibleEnd, color, 210)
+            }
+        }
+        for (trace in traces) {
+            val color = if (trace.channel == 1) Color.rgb(255, 211, 82) else Color.rgb(85, 214, 255)
+            drawTrace(canvas, trace, trace, visibleStart, visibleEnd, color, 255)
+        }
+        canvas.restore()
+
         for (trace in traces) {
             paint.color = if (trace.channel == 1) Color.rgb(255, 211, 82) else Color.rgb(85, 214, 255)
             val label = String.format(Locale.ROOT, "CH%d  %.3g V/div", trace.channel, trace.voltsPerDivision)
             canvas.drawText(label, left + (trace.channel - 1) * (right - left) / 2, 17 * density, paint)
-            fun y(volts: Float): Float = voltageY(trace, volts.toDouble())
-            canvas.save()
-            canvas.clipRect(left, top, right, bottom)
-            tracePath.reset()
-            val firstIndex = floor((visibleStart - trace.startSeconds) / trace.stepSeconds).toInt().coerceAtLeast(0)
-            val lastIndex = ceil((visibleEnd - trace.startSeconds) / trace.stepSeconds).toInt().coerceAtMost(trace.low.lastIndex)
-            for (index in firstIndex..lastIndex) {
-                val seconds = trace.startSeconds + trace.stepSeconds * index
-                val x = left + ((seconds - visibleStart) / visibleSpan).toFloat() * (right - left)
-                val y = y(trace.low[index])
-                if (index == firstIndex) tracePath.moveTo(x, y) else tracePath.lineTo(x, y)
-                val high = trace.high
-                if (high != null) canvas.drawLine(x, y, x, y(high[index]), paint)
-                if (trace.low.size == 1) canvas.drawCircle(x, y, 2 * density, paint)
-            }
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.5f * density
-            canvas.drawPath(tracePath, paint)
-            paint.style = Paint.Style.FILL
-            canvas.restore()
         }
         drawMarkers(canvas, visibleSpan)
         drawOverview(canvas, first, span)
@@ -237,7 +255,35 @@ internal class ScopeView(context: Context) : View(context) {
         } else {
             String.format(Locale.ROOT, "View %.4g s (%.2gx)", visibleSpan, 1 / viewport.span)
         }
-        canvas.drawText(caption, left, height - 9 * density, paint)
+        val referenceLabel = if (referenceVisible && reference.isNotEmpty()) " · REF" else ""
+        canvas.drawText(caption + referenceLabel, left, height - 9 * density, paint)
+    }
+
+    private fun drawTrace(
+        canvas: Canvas, trace: Trace, scale: Trace, start: Double, end: Double,
+        color: Int, alpha: Int,
+    ) {
+        val plotWidth = width - 2 * inset
+        val span = end - start
+        val firstIndex = floor((start - trace.startSeconds) / trace.stepSeconds).toInt().coerceAtLeast(0)
+        val lastIndex = ceil((end - trace.startSeconds) / trace.stepSeconds).toInt().coerceAtMost(trace.low.lastIndex)
+        paint.color = color
+        paint.alpha = alpha
+        paint.strokeWidth = 1.5f * density
+        tracePath.reset()
+        for (index in firstIndex..lastIndex) {
+            val seconds = trace.startSeconds + trace.stepSeconds * index
+            val x = inset + ((seconds - start) / span).toFloat() * plotWidth
+            val y = voltageY(scale, trace.low[index].toDouble())
+            if (index == firstIndex) tracePath.moveTo(x, y) else tracePath.lineTo(x, y)
+            val high = trace.high
+            if (high != null) canvas.drawLine(x, y, x, voltageY(scale, high[index].toDouble()), paint)
+            if (trace.low.size == 1) canvas.drawCircle(x, y, 2 * density, paint)
+        }
+        paint.style = Paint.Style.STROKE
+        canvas.drawPath(tracePath, paint)
+        paint.style = Paint.Style.FILL
+        paint.alpha = 255
     }
 
     private fun drawMarkers(canvas: Canvas, visibleSpan: Double) {

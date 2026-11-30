@@ -10,8 +10,8 @@ android {
         applicationId = "org.zoyigui.android"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.4.0"
+        versionCode = 8
+        versionName = "0.5.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -20,5 +20,6 @@ android {
 }
 kotlin { jvmToolchain(17) }
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("com.github.mik3y:usb-serial-for-android:3.9.0")
 }
