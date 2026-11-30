@@ -83,6 +83,7 @@ class MainActivity : Activity() {
         )
         val settings = controlRow(
             "Time" to { showTimebasePicker() },
+            "Position" to { horizontalPositionMenu() },
             "CH1" to { channelMenu(1) },
             "CH2" to { channelMenu(2) },
             "Trigger" to { triggerMenu() },
@@ -156,6 +157,14 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Apply") { _, _ ->
                 if (session == generation) enqueue("Timebase", "TIM:SCAL ${steps[picker.value] / 1e9}")
+            }.show()
+    }
+
+    private fun horizontalPositionMenu() {
+        AlertDialog.Builder(this).setTitle("Horizontal trigger position")
+            .setItems(arrayOf("Move left 10%", "Centre at 50%", "Move right 10%")) { _, choice ->
+                if (choice == 1) enqueue("Horizontal position", "TRIG:POS 50")
+                else enqueue("Horizontal position", "TRIG:POS", positionDirection = if (choice == 0) -1 else 1)
             }.show()
     }
 
@@ -403,7 +412,14 @@ class MainActivity : Activity() {
             fun apply(action: ScopeAction) {
                 send("*CLS")
                 val scale = action.scale
-                if (action.positionDirection != 0) {
+                if (action.command == "TRIG:POS" && action.positionDirection != 0) {
+                    val position = query("TRIG:POS?").toDoubleOrNull()
+                    if (position == null || !position.isFinite()) {
+                        publish(session) { controlStatus.text = "Horizontal position unavailable" }
+                        return
+                    }
+                    send("TRIG:POS ${(position + action.positionDirection * 10).coerceIn(0.0, 100.0)}")
+                } else if (action.positionDirection != 0) {
                     val current = query("${action.command}?").toDoubleOrNull()
                     val division = query("${action.command.substringBefore(':')}:SCAL?").toDoubleOrNull()
                     if (current == null || division == null || !current.isFinite() || !division.isFinite() || division <= 0) {
@@ -434,6 +450,9 @@ class MainActivity : Activity() {
                 } else if (scale != null) {
                     val value = query("${action.command}?")
                     "${action.label}: $value ${scale.units}"
+                } else if (action.command.startsWith("TRIG:POS")) {
+                    val position = query("TRIG:POS?")
+                    "Horizontal position: $position%"
                 } else if (action.command.startsWith("TIM:SCAL ") && timebase > 0) {
                     "Timebase: ${timebaseLabel(kotlin.math.round(timebase * 1e9).toLong())}/div"
                 } else {
