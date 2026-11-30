@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -37,6 +38,30 @@ internal class ScopeView(context: Context) : View(context) {
     var trigger: TriggerMarker? = null
         set(value) { field = value; invalidate() }
     var onTriggerChanged: ((Double) -> Unit)? = null
+    var onRangeGesture: ((GestureAxis, Int, Int) -> Unit)? = null
+    var onPositionGesture: ((GestureAxis, Int, Double) -> Unit)? = null
+    var onMeasurementOptions: (() -> Unit)? = null
+    var onAutoSetup: (() -> Unit)? = null
+    var adjustWithGestures = false
+        set(value) { field = value; invalidate() }
+    var doubleTapAutoSetup = false
+    var gestureHaptics = true
+
+    private var gestureAxisLocked: GestureAxis? = null
+    private var pinchX = 0.0
+    private var pinchY = 0.0
+    private var pinchSteps = 0
+    private var positionDelta = 0.0
+    private var gestureChannel = 1
+    private var feedback = ""
+    private val clearFeedback = Runnable { feedback = ""; invalidate() }
+
+    fun showFeedback(message: String) {
+        feedback = message
+        removeCallbacks(clearFeedback)
+        postDelayed(clearFeedback, 1300)
+        invalidate()
+    }
 
     private val cursors = doubleArrayOf(0.3, 0.7)
     private var activeCursor = -1
@@ -55,10 +80,28 @@ internal class ScopeView(context: Context) : View(context) {
     private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
             previousFocus = relativeX(detector.focusX)
+            if (adjustWithGestures) {
+                pinchX = detector.currentSpanX.toDouble()
+                pinchY = detector.currentSpanY.toDouble()
+            }
             return true
         }
 
         override fun onScale(detector: ScaleGestureDetector): Boolean {
+            if (adjustWithGestures) {
+                val x = detector.currentSpanX.toDouble()
+                val y = detector.currentSpanY.toDouble()
+                val axis = gestureAxisLocked ?: gestureAxis(x - pinchX, y - pinchY, 10.0 * density)
+                    ?: return true
+                gestureAxisLocked = axis
+                val steps = if (axis == GestureAxis.HORIZONTAL) scaleDetents(pinchX, x) else scaleDetents(pinchY, y)
+                if (steps != pinchSteps) {
+                    pinchSteps = steps
+                    val setting = if (axis == GestureAxis.HORIZONTAL) "Timebase" else "CH$gestureChannel V/div"
+                    showFeedback("$setting · ${if (steps > 0) "+" else ""}$steps steps")
+                }
+                return true
+            }
             val focus = relativeX(detector.focusX)
             viewport.scale(detector.scaleFactor.toDouble(), previousFocus, focus)
             previousFocus = focus
@@ -77,7 +120,20 @@ internal class ScopeView(context: Context) : View(context) {
             distanceY: Float,
         ): Boolean {
             val plotWidth = width - 2 * inset
-            if (!multipleFingers && plotWidth > 0) {
+            if (multipleFingers || plotWidth <= 0 || first == null) return true
+            if (adjustWithGestures) {
+                val x = (current.x - first.x).toDouble()
+                val y = (current.y - first.y).toDouble()
+                val axis = gestureAxisLocked ?: gestureAxis(x, y, 10.0 * density) ?: return true
+                gestureAxisLocked = axis
+                if (axis == GestureAxis.HORIZONTAL) {
+                    positionDelta = dragAdjustment(axis, x / plotWidth)
+                    showFeedback(String.format(Locale.ROOT, "Horizontal position %+.0f%%", positionDelta))
+                } else if (plotBottom > plotTop) {
+                    positionDelta = dragAdjustment(axis, y / (plotBottom - plotTop))
+                    showFeedback(String.format(Locale.ROOT, "CH%d position %+.2f div", gestureChannel, positionDelta))
+                }
+            } else {
                 viewport.pan((distanceX / plotWidth).toDouble())
                 invalidate()
             }
@@ -85,9 +141,17 @@ internal class ScopeView(context: Context) : View(context) {
         }
 
         override fun onDoubleTap(event: MotionEvent): Boolean {
-            viewport.reset()
-            invalidate()
+            if (doubleTapAutoSetup) {
+                onAutoSetup?.invoke()
+            } else {
+                viewport.reset()
+                invalidate()
+            }
             return true
+        }
+
+        override fun onLongPress(event: MotionEvent) {
+            if (!multipleFingers) onMeasurementOptions?.invoke()
         }
 
         override fun onSingleTapConfirmed(event: MotionEvent): Boolean = performClick()
@@ -100,15 +164,29 @@ internal class ScopeView(context: Context) : View(context) {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             if (traces.isEmpty()) return false
             multipleFingers = false
+            gestureAxisLocked = null
+            pinchSteps = 0
+            positionDelta = 0.0
+            gestureChannel = selectedChannel
+            pinch.onTouchEvent(event)
         }
-        if (event.pointerCount > 1) {
+        if (event.pointerCount > 1 && !multipleFingers) {
             multipleFingers = true
+            gestureAxisLocked = null
             activeCursor = -1
             draggedTrigger = null
         }
         if (!multipleFingers && handleMarkerTouch(event)) return true
-        pinch.onTouchEvent(event)
+        if (event.actionMasked != MotionEvent.ACTION_DOWN) pinch.onTouchEvent(event)
         gestures.onTouchEvent(event)
+        if (adjustWithGestures && event.actionMasked == MotionEvent.ACTION_UP) {
+            val axis = gestureAxisLocked
+            if (axis != null && multipleFingers && pinchSteps != 0) {
+                onRangeGesture?.invoke(axis, gestureChannel, pinchSteps)
+            } else if (axis != null && !multipleFingers && positionDelta != 0.0) {
+                onPositionGesture?.invoke(axis, gestureChannel, positionDelta)
+            }
+        }
         return true
     }
 
@@ -169,6 +247,10 @@ internal class ScopeView(context: Context) : View(context) {
     private fun voltageY(trace: Trace, volts: Double): Float {
         val fraction = 0.5 - (volts + trace.offsetVolts) / (trace.voltsPerDivision * 8)
         return plotTop + fraction.toFloat() * (plotBottom - plotTop)
+    }
+
+    fun rangeHaptic() {
+        if (gestureHaptics) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
     override fun performClick(): Boolean {
@@ -256,7 +338,19 @@ internal class ScopeView(context: Context) : View(context) {
             String.format(Locale.ROOT, "View %.4g s (%.2gx)", visibleSpan, 1 / viewport.span)
         }
         val referenceLabel = if (referenceVisible && reference.isNotEmpty()) " · REF" else ""
-        canvas.drawText(caption + referenceLabel, left, height - 9 * density, paint)
+        val gestureLabel = if (adjustWithGestures) " · ADJUST" else ""
+        canvas.drawText(caption + referenceLabel + gestureLabel, left, height - 9 * density, paint)
+        if (feedback.isNotEmpty()) {
+            val boxWidth = (paint.measureText(feedback) + 16 * density).coerceAtMost(right - left)
+            val boxLeft = (width - boxWidth) / 2
+            paint.color = Color.rgb(40, 58, 72)
+            canvas.drawRoundRect(boxLeft, top + 4 * density, boxLeft + boxWidth, top + 28 * density, 5 * density, 5 * density, paint)
+            paint.color = Color.WHITE
+            canvas.save()
+            canvas.clipRect(boxLeft, top, boxLeft + boxWidth, top + 28 * density)
+            canvas.drawText(feedback, boxLeft + 8 * density, top + 20 * density, paint)
+            canvas.restore()
+        }
     }
 
     private fun drawTrace(

@@ -83,7 +83,33 @@ class MainActivity : Activity() {
             text = "Connect"
             setOnClickListener { if (activeDevice == null) connect() else reset("Disconnected") }
         }
-        plot = ScopeView(this)
+        plot = ScopeView(this).apply {
+            gestureHaptics = getPreferences(MODE_PRIVATE).getBoolean("gestureHaptics", true)
+            doubleTapAutoSetup = getPreferences(MODE_PRIVATE).getBoolean("doubleTapAutoSetup", false)
+            onMeasurementOptions = { measurementMenu() }
+            onAutoSetup = {
+                if (controls != null) {
+                    showFeedback("Auto Setup…")
+                    enqueue("Auto Setup", "AUT", gesture = true)
+                }
+            }
+            onRangeGesture = { axis, channel, steps ->
+                if (axis == GestureAxis.HORIZONTAL) {
+                    val values = timebaseNanoseconds.map { it / 1e9 }
+                    enqueue("Timebase", "TIM:SCAL", ScaleStep(values, steps, "s/div", null), gesture = true)
+                } else if (traces.any { it.channel == channel }) {
+                    enqueue("CH$channel scale", "CHAN$channel:SCAL",
+                        ScaleStep(voltageSteps, steps, "V/div", "CHAN$channel:PROB?"), gesture = true)
+                } else showFeedback("Enable CH$channel or choose another channel")
+            }
+            onPositionGesture = { axis, channel, change ->
+                if (axis == GestureAxis.HORIZONTAL) {
+                    enqueue("Horizontal position", "TRIG:POS", positionDelta = change, gesture = true)
+                } else if (traces.any { it.channel == channel }) {
+                    enqueue("CH$channel position", "CHAN$channel:OFFS", positionDelta = change, gesture = true)
+                } else showFeedback("Enable CH$channel or choose another channel")
+            }
+        }
         controlStatus = TextView(this)
         measurementStatus = TextView(this)
         plot.onTriggerChanged = { volts -> enqueue("Trigger level", "TRIG:EDGE:LEV $volts") }
@@ -161,9 +187,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun enqueue(label: String, command: String, scale: ScaleStep? = null, positionDirection: Int = 0) {
+    private fun enqueue(
+        label: String, command: String, scale: ScaleStep? = null,
+        positionDelta: Double = 0.0, gesture: Boolean = false,
+    ) {
         val queue = controls ?: return
-        controlStatus.text = if (queue.offer(ScopeAction(label, command, scale, positionDirection))) "Queued: $label" else "Controls are busy"
+        val queued = queue.offer(ScopeAction(label, command, scale, positionDelta, gesture))
+        controlStatus.text = if (queued) "Queued: $label" else "Controls are busy"
+        if (!queued && gesture) plot.showFeedback("Controls are busy")
     }
 
     private fun showTimebasePicker() {
@@ -180,6 +211,7 @@ class MainActivity : Activity() {
             wrapSelectorWheel = false
             descendantFocusability = NumberPicker.FOCUS_BLOCK_DESCENDANTS
             value = steps.indices.minBy { kotlin.math.abs(steps[it] / 1e9 - current) }
+            setOnValueChangedListener { _, _, _ -> plot.rangeHaptic() }
         }
         val session = generation
         AlertDialog.Builder(this)
@@ -195,7 +227,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Horizontal trigger position")
             .setItems(arrayOf("Move left 10%", "Centre at 50%", "Move right 10%")) { _, choice ->
                 if (choice == 1) enqueue("Horizontal position", "TRIG:POS 50")
-                else enqueue("Horizontal position", "TRIG:POS", positionDirection = if (choice == 0) -1 else 1)
+                else enqueue("Horizontal position", "TRIG:POS", positionDelta = if (choice == 0) -10.0 else 10.0)
             }.show()
     }
 
@@ -217,7 +249,7 @@ class MainActivity : Activity() {
                     2 -> scaleMenu("$label scale", "${command}:SCAL", voltageSteps, "V/div", "${command}:PROB?")
                     3 -> enqueue("$label DC coupling", "${command}:COUP DC")
                     4 -> enqueue("$label AC coupling", "${command}:COUP AC")
-                    5, 6 -> enqueue("$label position", "${command}:OFFS", positionDirection = if (choice == 5) 1 else -1)
+                    5, 6 -> enqueue("$label position", "${command}:OFFS", positionDelta = if (choice == 5) 0.5 else -0.5)
                     7 -> probeMenu(channel)
                 }
             }.show()
@@ -287,6 +319,7 @@ class MainActivity : Activity() {
             "Store current capture as reference",
             if (plot.referenceVisible) "Hide reference overlay" else "Show reference overlay",
             "Fullscreen waveform",
+            "Touch gestures",
         )
         AlertDialog.Builder(this).setTitle("Waveform display")
             .setItems(options) { _, choice ->
@@ -298,7 +331,26 @@ class MainActivity : Activity() {
                         else plot.referenceVisible = !plot.referenceVisible
                     }
                     3 -> setFullscreen(true)
+                    4 -> gestureMenu()
                 }
+            }.show()
+    }
+
+    private fun gestureMenu() {
+        val options = arrayOf("Adjust instrument with pinch and drag", "Double-tap for Auto Setup", "Range haptics")
+        val values = booleanArrayOf(plot.adjustWithGestures, plot.doubleTapAutoSetup, plot.gestureHaptics)
+        AlertDialog.Builder(this).setTitle("Waveform gestures")
+            .setMultiChoiceItems(options, values) { _, index, enabled -> values[index] = enabled }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply") { _, _ ->
+                plot.adjustWithGestures = values[0]
+                plot.doubleTapAutoSetup = values[1]
+                plot.gestureHaptics = values[2]
+                getPreferences(MODE_PRIVATE).edit()
+                    .putBoolean("doubleTapAutoSetup", values[1])
+                    .putBoolean("gestureHaptics", values[2])
+                    .apply()
+                plot.showFeedback(if (values[0]) "Adjust mode · gestures control the meter" else "Inspect mode · gestures control the view")
             }.show()
     }
 
@@ -523,21 +575,22 @@ class MainActivity : Activity() {
             fun apply(action: ScopeAction) {
                 send("*CLS")
                 val scale = action.scale
-                if (action.command == "TRIG:POS" && action.positionDirection != 0) {
+                var previousScale: Double? = null
+                if (action.command == "TRIG:POS" && action.positionDelta != 0.0) {
                     val position = query("TRIG:POS?").toDoubleOrNull()
                     if (position == null || !position.isFinite()) {
                         publish(session) { controlStatus.text = "Horizontal position unavailable" }
                         return
                     }
-                    send("TRIG:POS ${(position + action.positionDirection * 10).coerceIn(0.0, 100.0)}")
-                } else if (action.positionDirection != 0) {
+                    send("TRIG:POS ${(position + action.positionDelta).coerceIn(0.0, 100.0)}")
+                } else if (action.positionDelta != 0.0) {
                     val current = query("${action.command}?").toDoubleOrNull()
                     val division = query("${action.command.substringBefore(':')}:SCAL?").toDoubleOrNull()
                     if (current == null || division == null || !current.isFinite() || !division.isFinite() || division <= 0) {
                         publish(session) { controlStatus.text = "Channel position unavailable" }
                         return
                     }
-                    val position = (current + action.positionDirection * division / 2).coerceIn(-4 * division, 4 * division)
+                    val position = (current + action.positionDelta * division).coerceIn(-4 * division, 4 * division)
                     send("${action.command} $position")
                 } else if (scale == null) {
                     send(action.command)
@@ -549,6 +602,7 @@ class MainActivity : Activity() {
                         publish(session) { controlStatus.text = "${action.label}: meter scale unavailable" }
                         return
                     }
+                    previousScale = current
                     val index = scale.values.indices.minBy { kotlin.math.abs(scale.values[it] * factor - current) }
                     val next = (index + scale.direction).coerceIn(scale.values.indices)
                     if (next != index) send("${action.command} ${scale.values[next] * factor}")
@@ -556,11 +610,19 @@ class MainActivity : Activity() {
                 val error = query("SYST:ERR?")
                 nextTelemetry = 0L
                 timebase = readTimebase() ?: timebase
+                var rangeChanged = false
                 val message = if (error.substringBefore(',').trim() != "0") {
                     "${action.label}: $error"
                 } else if (scale != null) {
-                    val value = query("${action.command}?")
-                    "${action.label}: $value ${scale.units}"
+                    val value = if (action.command == "TIM:SCAL") timebase else query("${action.command}?").toDoubleOrNull()
+                    rangeChanged = value != null && value.isFinite() && value != previousScale
+                    if (value != null && value.isFinite() && action.command == "TIM:SCAL") {
+                        "Timebase: ${timebaseLabel(kotlin.math.round(value * 1e9).toLong())}/div"
+                    } else if (value != null && value.isFinite()) {
+                        "${action.label}: $value ${scale.units}"
+                    } else "${action.label}: meter scale unavailable"
+                } else if (action.positionDelta != 0.0 && action.command.endsWith(":OFFS")) {
+                    "${action.label}: ${query("${action.command}?")} V"
                 } else if (action.command.startsWith("TRIG:POS")) {
                     val position = query("TRIG:POS?")
                     "Horizontal position: $position%"
@@ -573,6 +635,8 @@ class MainActivity : Activity() {
                 publish(session) {
                     meterTimebase = confirmedTimebase
                     controlStatus.text = message
+                    if (rangeChanged) plot.rangeHaptic()
+                    if (action.gesture) plot.showFeedback(message)
                 }
             }
 
@@ -661,7 +725,8 @@ private data class ScopeAction(
     val label: String,
     val command: String,
     val scale: ScaleStep? = null,
-    val positionDirection: Int = 0,
+    val positionDelta: Double = 0.0,
+    val gesture: Boolean = false,
 )
 
 private data class ScaleStep(
